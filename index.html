@@ -100,10 +100,15 @@
 </head>
 <body>
 
-<div class="container">
-    <header class="app-header">
+<div class="container"></header>
+        <header class="app-header">
         <h1>🪹 WordNest</h1>
-        <p>高中自主學習專案 · 智慧單字庫</p>
+        <p style="margin-bottom: 8px;">高中自主學習專案 · 智慧單字庫</p>
+        <div id="globalApiBadge" onclick="goToApiSettings()" title="點擊前往設定或查看 API 金鑰"
+             style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; cursor: pointer;">
+            ⚪ 檢查 API 狀態中...
+        </div>
+    </header>
     </header>
 
     <!-- 頁籤切換按鈕 -->
@@ -202,7 +207,31 @@
         <div id="ocrStatus" style="font-size: 0.9rem; color: #b45309; font-weight: 600;"></div>
     </div>
 
-    <h2 class="section-title">單字列表</h2>
+    <!-- 單字列表標題 ＋ 批次管理按鈕 -->
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px; margin-bottom: 10px;">
+        <h2 class="section-title" style="margin: 0;">單字列表</h2>
+        <button type="button" id="toggleManageBtn" onclick="toggleManageMode()" style="background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; padding: 6px 12px; border-radius: 6px; font-weight: 600; cursor: pointer;">
+            ☑️ 批次管理
+        </button>
+    </div>
+
+    <!-- 批次管理操作工具列 (預設隱藏) -->
+    <div id="batchManageBar" style="display: none; background: #eff6ff; border: 1px solid #bfdbfe; padding: 10px 12px; border-radius: 8px; margin-bottom: 12px; justify-content: space-between; align-items: center; gap: 8px;">
+        <div style="display: flex; align-items: center; gap: 8px;">
+            <button type="button" onclick="selectAllManageWords()" style="background: white; color: #2563eb; border: 1px solid #93c5fd; padding: 5px 10px; border-radius: 6px; font-size: 0.85rem; font-weight: 600; cursor: pointer;">
+                全選 / 取消
+            </button>
+            <span id="selectedCountText" style="font-size: 0.9rem; font-weight: 700; color: #1e3a8a;">已選 0 個</span>
+        </div>
+        <div style="display: flex; gap: 6px;">
+            <button type="button" onclick="batchMoveSelectedWords()" style="background: #3b82f6; color: white; border: none; padding: 6px 12px; border-radius: 6px; font-size: 0.85rem; font-weight: 600; cursor: pointer;">
+                🚚 批次移動
+            </button>
+            <button type="button" onclick="batchDeleteSelectedWords()" style="background: #ef4444; color: white; border: none; padding: 6px 12px; border-radius: 6px; font-size: 0.85rem; font-weight: 600; cursor: pointer;">
+                🗑️ 批次刪除
+            </button>
+        </div>
+    </div>
     <div id="wordList" class="word-list-container">
         目前單字庫空空如也，點擊上方按鈕開始建立吧！
     </div>
@@ -385,7 +414,7 @@ function getQuizWordsByScope() {
         }
         
         localStorage.setItem('wordnest_current_deck', currentDeckId);
-
+        if (typeof selectedWordIds !== 'undefined') selectedWordIds.clear();
         if (typeof renderWords === 'function') {
             renderWords();
         }
@@ -745,6 +774,124 @@ function moveWord(wordId) {
         renderWords();
     }
 
+    // ----------------- 批次管理狀態變數 -----------------
+    let isManageMode = false;
+    let selectedWordIds = new Set();
+
+    function toggleManageMode() {
+        isManageMode = !isManageMode;
+        selectedWordIds.clear();
+
+        const bar = document.getElementById('batchManageBar');
+        const btn = document.getElementById('toggleManageBtn');
+
+        if (isManageMode) {
+            bar.style.display = 'flex';
+            btn.innerText = '✖️ 完成管理';
+            btn.style.background = '#e2e8f0';
+        } else {
+            bar.style.display = 'none';
+            btn.innerText = '☑️ 批次管理';
+            btn.style.background = '#f1f5f9';
+        }
+
+        updateSelectedCountUI();
+        renderWords();
+    }
+
+    function toggleSelectWord(id) {
+        if (selectedWordIds.has(id)) {
+            selectedWordIds.delete(id);
+        } else {
+            selectedWordIds.add(id);
+        }
+        updateSelectedCountUI();
+        renderWords();
+    }
+
+    function selectAllManageWords() {
+        const currentWords = words.filter(w => (w.deckId || 'd_default') === currentDeckId);
+        if (currentWords.length === 0) return;
+
+        // 若目前已全選則取消全選，否則全部勾選
+        if (selectedWordIds.size === currentWords.length) {
+            selectedWordIds.clear();
+        } else {
+            currentWords.forEach(w => selectedWordIds.add(w.id));
+        }
+        updateSelectedCountUI();
+        renderWords();
+    }
+
+    function updateSelectedCountUI() {
+        const countEl = document.getElementById('selectedCountText');
+        if (countEl) {
+            countEl.innerText = `已選 ${selectedWordIds.size} 個`;
+        }
+    }
+
+    // 🗑️ 批次刪除已選單字
+    function batchDeleteSelectedWords() {
+        if (selectedWordIds.size === 0) {
+            alert('請先勾選要刪除的單字！');
+            return;
+        }
+        if (!confirm(`確定要刪除這 ${selectedWordIds.size} 個單字嗎？刪除後無法復原喔！`)) return;
+
+        words = words.filter(w => !selectedWordIds.has(w.id));
+        localStorage.setItem('wordnest_words', JSON.stringify(words));
+
+        selectedWordIds.clear();
+        updateSelectedCountUI();
+        renderWords();
+    }
+
+    // 🚚 批次移動已選單字至其他教材（沿用現有 moveModal 彈窗）
+    function batchMoveSelectedWords() {
+        if (selectedWordIds.size === 0) {
+            alert('請先勾選要移動的單字！');
+            return;
+        }
+
+        const availableDecks = decks.filter(d => d.id !== currentDeckId);
+        if (availableDecks.length === 0) {
+            alert('目前沒有其他可轉移的教材！請先建立新的資料夾或教材。');
+            return;
+        }
+
+        const modal = document.getElementById('moveModal');
+        const title = document.getElementById('moveModalTitle');
+        const text = document.getElementById('moveModalText');
+        const select = document.getElementById('moveTargetSelect');
+        const confirmBtn = document.getElementById('confirmMoveBtn');
+
+        title.innerText = '🚚 批次移動單字卡';
+        text.innerText = `請選擇要將已勾選的 ${selectedWordIds.size} 個單字移至哪一個資料夾／教材：`;
+
+        select.innerHTML = availableDecks.map(d => {
+            const parentFolder = folders.find(f => f.id === d.folderId);
+            const folderName = parentFolder ? parentFolder.name : '未分類';
+            return `<option value="${d.id}">[📁 ${folderName}] 📘 ${d.name}</option>`;
+        }).join('');
+
+        confirmBtn.onclick = () => {
+            const targetDeckId = select.value;
+            words.forEach(w => {
+                if (selectedWordIds.has(w.id)) {
+                    w.deckId = targetDeckId;
+                }
+            });
+
+            localStorage.setItem('wordnest_words', JSON.stringify(words));
+            selectedWordIds.clear();
+            updateSelectedCountUI();
+            renderWords();
+            closeMoveModal();
+        };
+
+        modal.style.display = 'flex';
+    }
+
     function renderWords() {
         const wordListContainer = document.getElementById('wordList');
         if (!wordListContainer) return;
@@ -771,6 +918,7 @@ function moveWord(wordId) {
 
         wordListContainer.innerHTML = currentWords.map(item => {
             const defs = item.definitions || [{ pos: item.pos || 'n.', meaning: item.meaning || '' }];
+            const isChecked = selectedWordIds.has(item.id);
 
             const defsHTML = defs.map(d => `
                 <div style="display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; margin-right: 12px; font-size: 0.95rem;">
@@ -779,32 +927,43 @@ function moveWord(wordId) {
                 </div>
             `).join('');
 
+            // 管理模式下左側顯示大勾選框，且點擊整張卡片都能切換勾選
+            const leftControlHTML = isManageMode
+                ? `<input type="checkbox" ${isChecked ? 'checked' : ''} onclick="event.stopPropagation(); toggleSelectWord(${item.id})" style="width: 20px; height: 20px; accent-color: #2563eb; cursor: pointer; flex-shrink: 0;" />`
+                : `<span style="color: #94a3b8; font-size: 1.2rem; cursor: grab; user-select: none;" title="按住拖曳排序">☰</span>`;
+
+            // 管理模式下隱藏右側單顆編輯/刪除按鈕，讓手機畫面更乾淨好按
+            const rightActionsHTML = isManageMode ? '' : `
+                <div style="display: flex; gap: 6px; flex-shrink: 0;">
+                    <button onclick="moveWord(${item.id})" style="background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; font-weight: 600;">🚚 移動</button>
+                    <button onclick="editWord(${item.id})" style="background: #e0e7ff; color: #3730a3; border: none; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; font-weight: 600;">✏️ 編輯</button>
+                    <button onclick="deleteWord(${item.id})" style="background: #fee2e2; color: #ef4444; border: none; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; font-weight: 600;">🗑️ 刪除</button>
+                </div>
+            `;
+
             return `
-    <div draggable="true" 
+    <div draggable="${!isManageMode}" 
+         ${isManageMode ? `onclick="toggleSelectWord(${item.id})"` : ''}
          ondragstart="onDragStart(event, ${item.id})" 
          ondragover="onDragOver(event)" 
          ondrop="onDrop(event, ${item.id})" 
          ondragend="onDragEnd(event)"
-         style="background: white; border: 1px solid #e2e8f0; padding: 14px 16px; margin-bottom: 10px; border-radius: 10px; display: flex; justify-content: space-between; align-items: center; transition: all 0.2s;">
+         style="background: ${isManageMode && isChecked ? '#eff6ff' : 'white'}; border: 1.5px solid ${isManageMode && isChecked ? '#3b82f6' : '#e2e8f0'}; padding: 14px 16px; margin-bottom: 10px; border-radius: 10px; display: flex; justify-content: space-between; align-items: center; transition: all 0.15s; ${isManageMode ? 'cursor: pointer;' : ''}">
         
-        <!-- 左側：拖曳把手 ＋ 單字與釋義 -->
+        <!-- 左側：勾選框或拖曳把手 ＋ 單字與釋義 -->
         <div style="display: flex; align-items: center; gap: 12px; text-align: left;">
-            <span style="color: #94a3b8; font-size: 1.2rem; cursor: grab; user-select: none;" title="按住拖曳排序">☰</span>
+            ${leftControlHTML}
             <div>
                 <div style="font-size: 1.15rem; font-weight: 700; color: #1e293b; margin-bottom: 4px; display: flex; align-items: center; gap: 8px;">
-    <span>${item.word}</span>
-    <button onclick="speakWord('${item.word.replace(/'/g, "\\'")}')" style="background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 50%; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 0.85rem;" title="朗讀發音">🔊</button>
-</div>
+                    <span>${item.word}</span>
+                    <button onclick="event.stopPropagation(); speakWord('${item.word.replace(/'/g, "\\'")}')" style="background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 50%; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 0.85rem;" title="朗讀發音">🔊</button>
+                </div>
                 <div>${defsHTML}</div>
             </div>
         </div>
 
         <!-- 右側：按鈕組 -->
-        <div style="display: flex; gap: 6px; flex-shrink: 0;">
-    <button onclick="moveWord(${item.id})" style="background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; font-weight: 600;">🚚 移動</button>
-    <button onclick="editWord(${item.id})" style="background: #e0e7ff; color: #3730a3; border: none; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; font-weight: 600;">✏️ 編輯</button>
-    <button onclick="deleteWord(${item.id})" style="background: #fee2e2; color: #ef4444; border: none; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; font-weight: 600;">🗑️ 刪除</button>
-</div>
+        ${rightActionsHTML}
     </div>
 `;
         }).join('');
@@ -874,23 +1033,70 @@ function speakWord(text) {
     }
 
     function loadPresetWords() {
-        const presets = [
-            { id: Date.now() + 1, deckId: currentDeckId, word: 'persistent', definitions: [{ pos: 'adj.', meaning: '堅持不懈的' }] },
-            { id: Date.now() + 2, deckId: currentDeckId, word: 'achieve', definitions: [{ pos: 'v.', meaning: '達成；取得' }] },
-            { id: Date.now() + 3, deckId: currentDeckId, word: 'challenge', definitions: [{ pos: 'n.', meaning: '挑戰' }] },
-            { id: Date.now() + 4, deckId: currentDeckId, word: 'opportunity', definitions: [{ pos: 'n.', meaning: '機會' }] },
-            { id: Date.now() + 5, deckId: currentDeckId, word: 'flexible', definitions: [{ pos: 'adj.', meaning: '有彈性的；靈活的' }] }
-        ];
-
-        const newWords = presets.filter(p => !words.some(w => w.word.toLowerCase() === p.word.toLowerCase()));
-        if (newWords.length === 0) {
-            alert('預設單字已經都在單字庫中囉！');
+        if (!currentDeckId) {
+            alert('請先選擇或新增一個教材！');
             return;
         }
 
-        words = [...newWords, ...words];
+        // 擴充高中核心高頻單字庫 (共 30 個)
+        const presetPool = [
+            { word: 'persistent', definitions: [{ pos: 'adj.', meaning: '堅持不懈的' }] },
+            { word: 'achieve', definitions: [{ pos: 'v.', meaning: '達成；取得' }] },
+            { word: 'challenge', definitions: [{ pos: 'n.', meaning: '挑戰' }] },
+            { word: 'opportunity', definitions: [{ pos: 'n.', meaning: '機會' }] },
+            { word: 'flexible', definitions: [{ pos: 'adj.', meaning: '有彈性的；靈活的' }] },
+            { word: 'accomplish', definitions: [{ pos: 'v.', meaning: '完成；實現' }] },
+            { word: 'adequate', definitions: [{ pos: 'adj.', meaning: '足夠的；適當的' }] },
+            { word: 'alternative', definitions: [{ pos: 'n.', meaning: '替代方案' }, { pos: 'adj.', meaning: '替代的' }] },
+            { word: 'ambitious', definitions: [{ pos: 'adj.', meaning: '有抱負的；野心勃勃的' }] },
+            { word: 'analyze', definitions: [{ pos: 'v.', meaning: '分析' }] },
+            { word: 'apparent', definitions: [{ pos: 'adj.', meaning: '顯而易見的' }] },
+            { word: 'appreciate', definitions: [{ pos: 'v.', meaning: '欣賞；感激' }] },
+            { word: 'approach', definitions: [{ pos: 'v.', meaning: '接近；處理' }, { pos: 'n.', meaning: '方法' }] },
+            { word: 'appropriate', definitions: [{ pos: 'adj.', meaning: '適當的；合適的' }] },
+            { word: 'beneficial', definitions: [{ pos: 'adj.', meaning: '有益的' }] },
+            { word: 'capacity', definitions: [{ pos: 'n.', meaning: '容量；能力' }] },
+            { word: 'circumstance', definitions: [{ pos: 'n.', meaning: '情況；環境' }] },
+            { word: 'commit', definitions: [{ pos: 'v.', meaning: '承諾；犯(罪)' }] },
+            { word: 'comprehensive', definitions: [{ pos: 'adj.', meaning: '全面的；綜合的' }] },
+            { word: 'concentrate', definitions: [{ pos: 'v.', meaning: '專心；集中' }] },
+            { word: 'consequence', definitions: [{ pos: 'n.', meaning: '結果；後果' }] },
+            { word: 'consistent', definitions: [{ pos: 'adj.', meaning: '一致的；始終如一的' }] },
+            { word: 'contribute', definitions: [{ pos: 'v.', meaning: '貢獻；投稿' }] },
+            { word: 'crucial', definitions: [{ pos: 'adj.', meaning: '關鍵的；至關重要的' }] },
+            { word: 'demonstrate', definitions: [{ pos: 'v.', meaning: '證明；示範' }] },
+            { word: 'distinct', definitions: [{ pos: 'adj.', meaning: '明顯不同的；獨特的' }] },
+            { word: 'efficient', definitions: [{ pos: 'adj.', meaning: '有效率的' }] },
+            { word: 'eliminate', definitions: [{ pos: 'v.', meaning: '消除；淘汰' }] },
+            { word: 'emphasize', definitions: [{ pos: 'v.', meaning: '強調' }] },
+            { word: 'essential', definitions: [{ pos: 'adj.', meaning: '必要的；本質的' }] }
+        ];
+
+        // 篩選出「目前這個教材」還沒收錄過的單字
+        const currentDeckWords = words.filter(w => (w.deckId || 'd_default') === currentDeckId);
+        const availablePresets = presetPool.filter(
+            p => !currentDeckWords.some(w => w.word.toLowerCase() === p.word.toLowerCase())
+        );
+
+        if (availablePresets.length === 0) {
+            alert('內建的 30 個高中預設單字都已經載入這個教材囉！');
+            return;
+        }
+
+        // 每次隨機挑選 5 個尚未載入的單字加入
+        const selected = availablePresets
+            .sort(() => Math.random() - 0.5)
+            .slice(0, 5)
+            .map((item, idx) => ({
+                id: Date.now() + idx,
+                deckId: currentDeckId,
+                word: item.word,
+                definitions: item.definitions
+            }));
+
+        words = [...selected, ...words];
         saveAndRender();
-        alert(`成功載入 ${newWords.length} 個預設單字！`);
+        alert(`成功隨機載入 ${selected.length} 個高中單字！（此教材還可再載入 ${availablePresets.length - selected.length} 個）`);
     }
 
     // 🪄 一鍵整理從 iPhone / Mac 照片複製下來的單字表（自動去音標、統一詞性、拆多義）
@@ -1202,6 +1408,7 @@ function speakWord(text) {
         initFolderDeckSystem();
         resetForm();
         renderWords();
+        initApiStatusIndicator();
 
         const ocrInput = document.getElementById('ocrFileInput');
         if (ocrInput) {
@@ -1584,29 +1791,121 @@ async function getAvailableGroqModel(apiKey) {
 }
 
 // 2. 🧪 測試 Groq API 連線 (自動讀取你帳號可用的最新模型)
-async function testGroqApiConnection() {
-    const apiKey = getApiKey();
+// 同步更新「頂部狀態膠囊」與「測驗區狀態文字」
+function updateApiStatusUI(state, detailText = '') {
+    const badge = document.getElementById('globalApiBadge');
     const statusEl = document.getElementById('apiStatusText');
 
+    if (state === 'connected') {
+        if (badge) {
+            badge.style.background = '#ecfdf5';
+            badge.style.color = '#059669';
+            badge.style.borderColor = '#a7f3d0';
+            badge.innerHTML = `🟢 AI 已連線就緒`;
+        }
+        if (statusEl) {
+            statusEl.innerHTML = `<span style="color: #10b981;">✅ Groq AI 連線成功！${detailText ? `(${detailText})` : ''}</span>`;
+        }
+    } else if (state === 'checking') {
+        if (badge) {
+            badge.style.background = '#eff6ff';
+            badge.style.color = '#2563eb';
+            badge.style.borderColor = '#bfdbfe';
+            badge.innerHTML = `⏳ 驗證 API 連線中...`;
+        }
+        if (statusEl) {
+            statusEl.innerHTML = `<span style="color: #3b82f6;">⏳ ${detailText || '正在驗證連線...'}</span>`;
+        }
+    } else if (state === 'error') {
+        if (badge) {
+            badge.style.background = '#fef2f2';
+            badge.style.color = '#dc2626';
+            badge.style.borderColor = '#fecaca';
+            badge.innerHTML = `🔴 API 連線異常（點我檢查）`;
+        }
+        if (statusEl) {
+            statusEl.innerHTML = `<span style="color: #ef4444;">❌ ${detailText || '連線失敗'}</span>`;
+        }
+    } else {
+        // empty (尚未設定 Key)
+        if (badge) {
+            badge.style.background = '#f1f5f9';
+            badge.style.color = '#64748b';
+            badge.style.borderColor = '#cbd5e1';
+            badge.innerHTML = `⚪ 未設定 AI 金鑰（點我設定）`;
+        }
+        if (statusEl) {
+            statusEl.innerHTML = `<span style="color: #64748b;">ℹ️ 尚未設定 API Key（不設定仍可使用離線功能）</span>`;
+        }
+    }
+}
+
+// 點擊頂部指示燈時，自動切換到「測驗區」並聚焦到 Key 輸入框
+function goToApiSettings() {
+    const quizTabBtn = document.querySelectorAll('.tab-btn')[1];
+    switchTab('quiz', quizTabBtn ? { currentTarget: quizTabBtn } : null);
+    const input = document.getElementById('groqApiKey');
+    if (input) {
+        input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        input.focus();
+    }
+}
+
+// 頁面載入時：自動回填已儲存的 Key，並在背景靜默驗證（不跳打擾視窗）
+async function initApiStatusIndicator() {
+    const savedKey = getApiKey();
+    const input = document.getElementById('groqApiKey');
+
+    if (!savedKey) {
+        updateApiStatusUI('empty');
+        return;
+    }
+
+    // 自動把存好的 Key 填回輸入框，讓你一眼知道瀏覽器還記得它
+    if (input) input.value = savedKey;
+    updateApiStatusUI('checking', '正在背景確認金鑰有效性...');
+
+    try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
+
+        const res = await fetch('https://api.groq.com/openai/v1/models', {
+            headers: { 'Authorization': `Bearer ${savedKey}` },
+            signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+
+        if (res.ok) {
+            const data = await res.json();
+            const activeModel = (data.data || []).find(m =>
+                m.id.includes('llama') || m.id.includes('gemma') || m.id.includes('qwen')
+            ) || (data.data || [])[0];
+            updateApiStatusUI('connected', activeModel ? `模型：${activeModel.id}` : '');
+        } else {
+            updateApiStatusUI('error', '金鑰已失效或無效，請重新貼上');
+        }
+    } catch (e) {
+        // 網路暫時不穩時顯示提示，但不清除已存的 Key
+        updateApiStatusUI('error', '無法連線至 Groq（請檢查網路）');
+    }
+}
+
+// 2. 🧪 手動測試 Groq API 連線 (點擊「測試連線」按鈕時觸發)
+async function testGroqApiConnection() {
+    const apiKey = getApiKey();
+
     if (!apiKey) {
-        if (statusEl) statusEl.innerHTML = '<span style="color: #ef4444;">❌ 未設定 API Key！</span>';
+        updateApiStatusUI('empty');
         alert('請先輸入 API Key 並點擊儲存！');
         return;
     }
 
-    if (statusEl) {
-        statusEl.innerHTML = `<span style="color: #3b82f6;">⏳ 正在向 Groq 查詢你帳號支援的模型...</span>`;
-    }
+    updateApiStatusUI('checking', '正在向 Groq 查詢你帳號支援的模型...');
 
     try {
-        // 第一步：向 Groq API 查詢你的 Key 權限下有哪些現成模型
         const targetModel = await getAvailableGroqModel(apiKey);
+        updateApiStatusUI('checking', `嘗試連線至模型 ${targetModel}...`);
 
-        if (statusEl) {
-            statusEl.innerHTML = `<span style="color: #3b82f6;">⏳ 嘗試連線至模型 <code>${targetModel}</code>...</span>`;
-        }
-
-        // 第二步：使用查詢到的有效模型進行發送測試
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 8000);
 
@@ -1627,17 +1926,17 @@ async function testGroqApiConnection() {
         clearTimeout(timeoutId);
 
         if (response.ok) {
-            if (statusEl) statusEl.innerHTML = `<span style="color: #10b981;">✅ Groq AI 連線成功！(啟用模型：${targetModel})</span>`;
+            updateApiStatusUI('connected', `啟用模型：${targetModel}`);
             alert(`🎉 恭喜！Groq API 連線成功！\n已為你自動匹配可用的模型：${targetModel}`);
         } else {
             const errJson = await response.json().catch(() => ({}));
             const errMsg = errJson.error?.message || `HTTP ${response.status}`;
-            if (statusEl) statusEl.innerHTML = `<span style="color: #ef4444;">❌ 連線失敗 (${errMsg})</span>`;
+            updateApiStatusUI('error', `連線失敗 (${errMsg})`);
             alert(`⚠️ 連線失敗：${errMsg}`);
         }
     } catch (err) {
         let detail = err.name === 'AbortError' ? '連線逾時' : err.message;
-        if (statusEl) statusEl.innerHTML = `<span style="color: #ef4444;">❌ 連線異常：${detail}</span>`;
+        updateApiStatusUI('error', `連線異常：${detail}`);
         alert(`⚠️ 連線異常：\n${detail}`);
     }
 }
