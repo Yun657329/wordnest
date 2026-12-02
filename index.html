@@ -2358,42 +2358,52 @@ function disconnectCloudSync() {
     alert('已中斷雲端同步，資料仍安全保留在此裝置中。');
 }
 
-function startRealtimeSync(dbUrl, syncCode, isManualConnect = false) {
+async function startRealtimeSync(dbUrl, syncCode, isManualConnect = false) {
     try {
-        if (typeof firebase === 'undefined') {
-            updateSyncBadge('error');
-            return;
-        }
-
         if (cloudSyncRef) cloudSyncRef.off();
-        if (firebase.apps.length > 0) {
-            firebase.apps.forEach(app => app.delete());
-        }
-
-        const app = firebase.initializeApp({ databaseURL: dbUrl });
-        firebaseDb = firebase.database(app);
-        cloudSyncRef = firebaseDb.ref(`users/${syncCode}`);
-
         updateSyncBadge('syncing');
 
-        cloudSyncRef.on('value', (snapshot) => {
-            const cloudData = snapshot.val() || {};
-            mergeCloudAndLocalData(cloudData);
-            updateSyncBadge('connected', `已同步 (${syncCode})`);
-            if (isManualConnect) {
-                isManualConnect = false;
-                closeSyncModal();
+        // 1. 先透過 REST API (HTTPS) 立即拉取雲端資料（解決 iOS Safari WebSocket 卡頓超時問題）
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
+        const res = await fetch(`${dbUrl}/users/${syncCode}.json`, { signal: controller.signal });
+        clearTimeout(timeoutId);
+
+        if (!res.ok) {
+            throw new Error(res.status === 401 ? 'Firebase 權限被拒（請檢查 Rules 是否已發布）' : `HTTP ${res.status}`);
+        }
+
+        const initialData = (await res.json()) || {};
+        mergeCloudAndLocalData(initialData);
+        updateSyncBadge('connected', `已同步 (${syncCode})`);
+
+        if (isManualConnect) {
+            closeSyncModal();
+        }
+
+        // 2. 再於背景掛載 Firebase SDK 即時監聽（若 iOS 限制背景長連線，靜默降級而不影響已完成的同步）
+        if (typeof firebase !== 'undefined') {
+            if (firebase.apps.length > 0) {
+                await Promise.all(firebase.apps.map(app => app.delete()));
             }
-        }, (err) => {
-            console.error('Firebase 同步失敗：', err);
-            updateSyncBadge('error');
-            if (isManualConnect) {
-                document.getElementById('syncModalStatus').innerText = `❌ 連線失敗：${err.message}`;
-            }
-        });
+            const app = firebase.initializeApp({ databaseURL: dbUrl });
+            firebaseDb = firebase.database(app);
+            cloudSyncRef = firebaseDb.ref(`users/${syncCode}`);
+
+            cloudSyncRef.on('value', (snapshot) => {
+                mergeCloudAndLocalData(snapshot.val() || {});
+                updateSyncBadge('connected', `已同步 (${syncCode})`);
+            }, (err) => {
+                console.warn('背景即時監聽受限，維持單次同步模式：', err.message);
+            });
+        }
     } catch (e) {
-        console.error('初始化同步錯誤：', e);
+        console.error('同步連線失敗：', e);
         updateSyncBadge('error');
+        const statusEl = document.getElementById('syncModalStatus');
+        if (statusEl) {
+            statusEl.innerText = `❌ ${e.name === 'AbortError' ? '連線逾時，請檢查網路或網址' : e.message}`;
+        }
     }
 }
 
@@ -2470,7 +2480,9 @@ function mergeCloudAndLocalData(cloudData) {
 
 let syncDebounceTimer = null;
 function pushLocalChangesToCloud(skipDeleteCheck = false) {
-    if (!cloudSyncRef || isApplyingRemoteSync) return;
+    const activeUrl = localStorage.getItem('wordnest_fb_url');
+const activeCode = localStorage.getItem('wordnest_sync_code');
+if (!activeUrl || !activeCode || isApplyingRemoteSync) return;
 
     if (!skipDeleteCheck) {
         recordDeletedIds(lastSnapshotFolders, folders);
@@ -2500,7 +2512,11 @@ function pushLocalChangesToCloud(skipDeleteCheck = false) {
         if (apiKey && document.getElementById('syncApiKeyCheckbox')?.checked !== false) {
             payload.groqApiKey = apiKey;
         }
-        cloudSyncRef.set(payload).catch(err => console.warn('背景同步稍後重試：', err));
+        fetch(`${activeUrl}/users/${activeCode}.json`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+}).catch(err => console.warn('背景同步稍後重試：', err));
     }, 300);
 }
 
