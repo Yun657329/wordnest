@@ -12,6 +12,9 @@
     <link rel="apple-touch-icon" href="icon.png">
 
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <!-- 🔥 Firebase Realtime Database 官方 SDK -->
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 
     <style>
         /* 📱 全局強制防溢出與縮放規則 */
@@ -104,9 +107,15 @@
         <header class="app-header">
         <h1>🪹 WordNest</h1>
         <p style="margin-bottom: 8px;">高中自主學習專案 · 智慧單字庫</p>
-        <div id="globalApiBadge" onclick="goToApiSettings()" title="點擊前往設定或查看 API 金鑰"
-             style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; cursor: pointer;">
-            ⚪ 檢查 API 狀態中...
+        <div style="display: flex; justify-content: center; gap: 8px; flex-wrap: wrap;">
+            <div id="globalApiBadge" onclick="goToApiSettings()" title="點擊前往設定或查看 API 金鑰"
+                 style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; cursor: pointer;">
+                ⚪ 檢查 API 狀態中...
+            </div>
+            <div id="globalSyncBadge" onclick="openSyncModal()" title="點擊設定跨裝置即時雙向同步"
+                 style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1; cursor: pointer;">
+                ☁️ 未開啟同步（點我設定）
+            </div>
         </div>
     </header>
     </header>
@@ -1409,6 +1418,7 @@ function speakWord(text) {
         resetForm();
         renderWords();
         initApiStatusIndicator();
+        initCloudSync();
 
         const ocrInput = document.getElementById('ocrFileInput');
         if (ocrInput) {
@@ -2241,6 +2251,268 @@ window.checkSentenceAnswer = function(selectedIndex) {
         window.renderSentenceQuestion();
     }, 800);
 };
+// ==========================================
+// ☁️ Firebase Realtime Database 即時雙向合併引擎
+// ==========================================
+let firebaseDb = null;
+let cloudSyncRef = null;
+let isApplyingRemoteSync = false;
+let deletedIds = JSON.parse(localStorage.getItem('wordnest_deleted_ids') || '{}');
+
+// 攔截本機資料儲存：每次更新資料夾/教材/單字時，自動加上時間戳記並推播到雲端
+const _origSetItem = localStorage.setItem.bind(localStorage);
+localStorage.setItem = function(key, value) {
+    _origSetItem(key, value);
+    if (isApplyingRemoteSync) return;
+
+    if (key === 'wordnest_words' || key === 'wordnest_folders' || key === 'wordnest_decks') {
+        pushLocalChangesToCloud();
+    } else if (key === 'wordnest_groq_key' && document.getElementById('syncApiKeyCheckbox')?.checked) {
+        pushLocalChangesToCloud();
+    }
+};
+
+// 紀錄被刪除的項目 ID（避免離線刪除後，連線又被另一台裝置補回來）
+function recordDeletedIds(prevList, nextList) {
+    const nextIdSet = new Set(nextList.map(item => String(item.id)));
+    const now = Date.now();
+    let changed = false;
+    prevList.forEach(item => {
+        const sid = String(item.id);
+        if (!nextIdSet.has(sid)) {
+            deletedIds[sid] = now;
+            changed = true;
+        }
+    });
+    if (changed) {
+        _origSetItem('wordnest_deleted_ids', JSON.stringify(deletedIds));
+    }
+}
+
+function openSyncModal() {
+    const modal = document.getElementById('syncModal');
+    document.getElementById('firebaseUrlInput').value = localStorage.getItem('wordnest_fb_url') || '';
+    document.getElementById('syncCodeInput').value = localStorage.getItem('wordnest_sync_code') || '';
+    document.getElementById('syncModalStatus').innerText = cloudSyncRef ? '🟢 目前已連線，變更將自動即時合併' : '';
+    modal.style.display = 'flex';
+}
+
+function closeSyncModal() {
+    document.getElementById('syncModal').style.display = 'none';
+}
+
+function updateSyncBadge(state, text) {
+    const badge = document.getElementById('globalSyncBadge');
+    if (!badge) return;
+    if (state === 'connected') {
+        badge.style.background = '#eff6ff';
+        badge.style.color = '#1d4ed8';
+        badge.style.borderColor = '#93c5fd';
+        badge.innerHTML = `☁️ ${text || '即時同步中'}`;
+    } else if (state === 'syncing') {
+        badge.style.background = '#fefce8';
+        badge.style.color = '#a16207';
+        badge.style.borderColor = '#fde047';
+        badge.innerHTML = `🔄 同步合併中...`;
+    } else if (state === 'error') {
+        badge.style.background = '#fef2f2';
+        badge.style.color = '#dc2626';
+        badge.style.borderColor = '#fecaca';
+        badge.innerHTML = `⚠️ 同步連線異常`;
+    } else {
+        badge.style.background = '#f1f5f9';
+        badge.style.color = '#64748b';
+        badge.style.borderColor = '#cbd5e1';
+        badge.innerHTML = `☁️ 未開啟同步（點我設定）`;
+    }
+}
+
+function connectCloudSync() {
+    const rawUrl = document.getElementById('firebaseUrlInput').value.trim().replace(/\/+$/, '');
+    const rawCode = document.getElementById('syncCodeInput').value.trim().replace(/[.#$\[\]\/\s]/g, '-');
+
+    if (!rawUrl.startsWith('https://')) {
+        alert('請輸入正確的 Firebase 資料庫網址（必須以 https:// 開頭）！');
+        return;
+    }
+    if (rawCode.length < 4) {
+        alert('同步碼請至少輸入 4 個字元（建議 8 碼以上英數組合）！');
+        return;
+    }
+
+    _origSetItem('wordnest_fb_url', rawUrl);
+    _origSetItem('wordnest_sync_code', rawCode);
+    document.getElementById('syncModalStatus').innerText = '⏳ 正在連線並合併資料...';
+
+    startRealtimeSync(rawUrl, rawCode, true);
+}
+
+function disconnectCloudSync() {
+    if (cloudSyncRef) {
+        cloudSyncRef.off();
+        cloudSyncRef = null;
+    }
+    localStorage.removeItem('wordnest_sync_code');
+    updateSyncBadge('off');
+    closeSyncModal();
+    alert('已中斷雲端同步，資料仍安全保留在此裝置中。');
+}
+
+function startRealtimeSync(dbUrl, syncCode, isManualConnect = false) {
+    try {
+        if (typeof firebase === 'undefined') {
+            updateSyncBadge('error');
+            return;
+        }
+
+        if (cloudSyncRef) cloudSyncRef.off();
+        if (firebase.apps.length > 0) {
+            firebase.apps.forEach(app => app.delete());
+        }
+
+        const app = firebase.initializeApp({ databaseURL: dbUrl });
+        firebaseDb = firebase.database(app);
+        cloudSyncRef = firebaseDb.ref(`users/${syncCode}`);
+
+        updateSyncBadge('syncing');
+
+        cloudSyncRef.on('value', (snapshot) => {
+            const cloudData = snapshot.val() || {};
+            mergeCloudAndLocalData(cloudData);
+            updateSyncBadge('connected', `已同步 (${syncCode})`);
+            if (isManualConnect) {
+                isManualConnect = false;
+                closeSyncModal();
+            }
+        }, (err) => {
+            console.error('Firebase 同步失敗：', err);
+            updateSyncBadge('error');
+            if (isManualConnect) {
+                document.getElementById('syncModalStatus').innerText = `❌ 連線失敗：${err.message}`;
+            }
+        });
+    } catch (e) {
+        console.error('初始化同步錯誤：', e);
+        updateSyncBadge('error');
+    }
+}
+
+function mergeItemArrays(localArr, cloudObjOrArr, cloudDeletedMap) {
+    const mergedMap = new Map();
+    const allDeleted = { ...deletedIds, ...(cloudDeletedMap || {}) };
+
+    const cloudArr = Array.isArray(cloudObjOrArr)
+        ? cloudObjOrArr
+        : Object.values(cloudObjOrArr || {});
+
+    cloudArr.forEach(item => {
+        if (!item || !item.id) return;
+        const sid = String(item.id);
+        if (allDeleted[sid] && allDeleted[sid] >= (item.updatedAt || 0)) return;
+        mergedMap.set(sid, { ...item, updatedAt: item.updatedAt || 1 });
+    });
+
+    localArr.forEach(item => {
+        if (!item || !item.id) return;
+        const sid = String(item.id);
+        if (allDeleted[sid] && allDeleted[sid] >= (item.updatedAt || 0)) return;
+
+        const existing = mergedMap.get(sid);
+        if (!existing || (item.updatedAt || 0) >= (existing.updatedAt || 0)) {
+            mergedMap.set(sid, { ...item, updatedAt: item.updatedAt || Date.now() });
+        }
+    });
+
+    return {
+        mergedList: Array.from(mergedMap.values()).sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+        mergedDeleted: allDeleted
+    };
+}
+
+let lastSnapshotFolders = JSON.parse(JSON.stringify(folders));
+let lastSnapshotDecks = JSON.parse(JSON.stringify(decks));
+let lastSnapshotWords = JSON.parse(JSON.stringify(words));
+
+function mergeCloudAndLocalData(cloudData) {
+    isApplyingRemoteSync = true;
+    try {
+        const fRes = mergeItemArrays(folders, cloudData.folders, cloudData.deletedIds);
+        const dRes = mergeItemArrays(decks, cloudData.decks, cloudData.deletedIds);
+        const wRes = mergeItemArrays(words, cloudData.words, cloudData.deletedIds);
+
+        folders = fRes.mergedList.length > 0 ? fRes.mergedList : folders;
+        decks = dRes.mergedList.length > 0 ? dRes.mergedList : decks;
+        words = wRes.mergedList;
+        deletedIds = { ...fRes.mergedDeleted, ...dRes.mergedDeleted, ...wRes.mergedDeleted };
+
+        lastSnapshotFolders = JSON.parse(JSON.stringify(folders));
+        lastSnapshotDecks = JSON.parse(JSON.stringify(decks));
+        lastSnapshotWords = JSON.parse(JSON.stringify(words));
+
+        _origSetItem('wordnest_folders', JSON.stringify(folders));
+        _origSetItem('wordnest_decks', JSON.stringify(decks));
+        _origSetItem('wordnest_words', JSON.stringify(words));
+        _origSetItem('wordnest_deleted_ids', JSON.stringify(deletedIds));
+
+        if (cloudData.groqApiKey && !getApiKey()) {
+            _origSetItem('wordnest_groq_key', cloudData.groqApiKey);
+            if (typeof initApiStatusIndicator === 'function') initApiStatusIndicator();
+        }
+
+        renderFolders();
+        renderDecks();
+    } finally {
+        isApplyingRemoteSync = false;
+    }
+
+    pushLocalChangesToCloud(true);
+}
+
+let syncDebounceTimer = null;
+function pushLocalChangesToCloud(skipDeleteCheck = false) {
+    if (!cloudSyncRef || isApplyingRemoteSync) return;
+
+    if (!skipDeleteCheck) {
+        recordDeletedIds(lastSnapshotFolders, folders);
+        recordDeletedIds(lastSnapshotDecks, decks);
+        recordDeletedIds(lastSnapshotWords, words);
+    }
+
+    const now = Date.now();
+    folders.forEach((f, idx) => { f.order = idx; if (!f.updatedAt) f.updatedAt = now; });
+    decks.forEach((d, idx) => { d.order = idx; if (!d.updatedAt) d.updatedAt = now; });
+    words.forEach((w, idx) => { w.order = idx; if (!w.updatedAt) w.updatedAt = now; });
+
+    lastSnapshotFolders = JSON.parse(JSON.stringify(folders));
+    lastSnapshotDecks = JSON.parse(JSON.stringify(decks));
+    lastSnapshotWords = JSON.parse(JSON.stringify(words));
+
+    clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = setTimeout(() => {
+        const payload = {
+            folders: Object.fromEntries(folders.map(f => [String(f.id), f])),
+            decks: Object.fromEntries(decks.map(d => [String(d.id), d])),
+            words: Object.fromEntries(words.map(w => [String(w.id), w])),
+            deletedIds: deletedIds,
+            lastSyncedAt: now
+        };
+        const apiKey = getApiKey();
+        if (apiKey && document.getElementById('syncApiKeyCheckbox')?.checked !== false) {
+            payload.groqApiKey = apiKey;
+        }
+        cloudSyncRef.set(payload).catch(err => console.warn('背景同步稍後重試：', err));
+    }, 300);
+}
+
+function initCloudSync() {
+    const savedUrl = localStorage.getItem('wordnest_fb_url');
+    const savedCode = localStorage.getItem('wordnest_sync_code');
+    if (savedUrl && savedCode) {
+        startRealtimeSync(savedUrl, savedCode, false);
+    } else {
+        updateSyncBadge('off');
+    }
+}
 </script>
 <!-- 🚚 移動選擇彈窗 -->
 <div id="moveModal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.4); justify-content: center; align-items: center; z-index: 1000;">
@@ -2253,6 +2525,36 @@ window.checkSentenceAnswer = function(selectedIndex) {
         <div style="display: flex; gap: 10px; justify-content: flex-end;">
             <button type="button" onclick="closeMoveModal()" style="padding: 8px 16px; background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; border-radius: 6px; cursor: pointer; font-weight: 600;">取消</button>
             <button type="button" id="confirmMoveBtn" style="padding: 8px 16px; background: #3b82f6; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: 600;">確定移動</button>
+        </div>
+    </div>
+</div>
+<!-- ☁️ 跨裝置即時雙向同步設定彈窗 -->
+<div id="syncModal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0, 0, 0, 0.45); justify-content: center; align-items: center; z-index: 1001;">
+    <div style="background: white; padding: 22px 24px; border-radius: 14px; width: 92%; max-width: 420px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); text-align: left;">
+        <h3 style="margin-top: 0; margin-bottom: 6px; color: #1e293b; font-size: 1.15rem;">☁️ 跨裝置即時雙向同步</h3>
+        <p style="color: #64748b; font-size: 0.85rem; margin-bottom: 14px; line-height: 1.5;">
+            在 iPhone 與 Mac 輸入相同的「專屬同步碼」，兩邊新增或修改單字時會即時自動合併，離線也能正常使用。
+        </p>
+
+        <label style="display: block; font-size: 0.85rem; font-weight: 700; color: #334155; margin-bottom: 4px;">1. Firebase 資料庫網址：</label>
+        <input type="text" id="firebaseUrlInput" placeholder="https://你的專案-default-rtdb.firebaseio.com"
+               style="width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid #cbd5e1; font-size: 0.85rem; margin-bottom: 12px;" />
+
+        <label style="display: block; font-size: 0.85rem; font-weight: 700; color: #334155; margin-bottom: 4px;">2. 自訂專屬同步碼（建議英數混合 8 碼以上）：</label>
+        <input type="text" id="syncCodeInput" placeholder="例如：yun-wordnest-2026"
+               style="width: 100%; padding: 9px 10px; border-radius: 8px; border: 1px solid #cbd5e1; font-size: 0.95rem; margin-bottom: 10px;" />
+
+        <label style="display: flex; align-items: center; gap: 8px; font-size: 0.85rem; color: #475569; margin-bottom: 16px; cursor: pointer;">
+            <input type="checkbox" id="syncApiKeyCheckbox" checked />
+            同時將 Groq API 金鑰同步到另一台裝置
+        </label>
+
+        <div id="syncModalStatus" style="font-size: 0.82rem; color: #2563eb; font-weight: 600; margin-bottom: 14px; min-height: 18px;"></div>
+
+        <div style="display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap;">
+            <button type="button" onclick="disconnectCloudSync()" style="padding: 8px 12px; background: #fee2e2; color: #dc2626; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; margin-right: auto;">中斷同步</button>
+            <button type="button" onclick="closeSyncModal()" style="padding: 8px 14px; background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; border-radius: 6px; cursor: pointer; font-weight: 600;">關閉</button>
+            <button type="button" onclick="connectCloudSync()" style="padding: 8px 16px; background: #2563eb; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: 600;">⚡ 啟用即時同步</button>
         </div>
     </div>
 </div>
