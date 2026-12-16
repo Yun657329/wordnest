@@ -791,7 +791,8 @@ function moveWord(wordId) {
     }
 
     function deleteWord(id) {
-        words = words.filter(w => w.id !== id);
+        const targetId = String(id);
+        words = words.filter(w => String(w.id) !== targetId);
         localStorage.setItem('wordnest_words', JSON.stringify(words));
         renderWords();
     }
@@ -822,10 +823,11 @@ function moveWord(wordId) {
     }
 
     function toggleSelectWord(id) {
-        if (selectedWordIds.has(id)) {
-            selectedWordIds.delete(id);
+        const sid = String(id);
+        if (selectedWordIds.has(sid)) {
+            selectedWordIds.delete(sid);
         } else {
-            selectedWordIds.add(id);
+            selectedWordIds.add(sid);
         }
         updateSelectedCountUI();
         renderWords();
@@ -835,11 +837,12 @@ function moveWord(wordId) {
         const currentWords = words.filter(w => (w.deckId || 'd_default') === currentDeckId);
         if (currentWords.length === 0) return;
 
-        // 若目前已全選則取消全選，否則全部勾選
-        if (selectedWordIds.size === currentWords.length) {
+        const allSelected = currentWords.every(w => selectedWordIds.has(String(w.id)));
+
+        if (allSelected) {
             selectedWordIds.clear();
         } else {
-            currentWords.forEach(w => selectedWordIds.add(w.id));
+            currentWords.forEach(w => selectedWordIds.add(String(w.id)));
         }
         updateSelectedCountUI();
         renderWords();
@@ -860,7 +863,7 @@ function moveWord(wordId) {
         }
         if (!confirm(`確定要刪除這 ${selectedWordIds.size} 個單字嗎？刪除後無法復原喔！`)) return;
 
-        words = words.filter(w => !selectedWordIds.has(w.id));
+        words = words.filter(w => !selectedWordIds.has(String(w.id)));
         localStorage.setItem('wordnest_words', JSON.stringify(words));
 
         selectedWordIds.clear();
@@ -940,7 +943,7 @@ function moveWord(wordId) {
 
         wordListContainer.innerHTML = currentWords.map(item => {
             const defs = item.definitions || [{ pos: item.pos || 'n.', meaning: item.meaning || '' }];
-            const isChecked = selectedWordIds.has(item.id);
+            const isChecked = selectedWordIds.has(String(item.id));
 
             const defsHTML = defs.map(d => `
                 <div style="display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; margin-right: 12px; font-size: 0.95rem;">
