@@ -1236,26 +1236,40 @@ function speakWord(text) {
     // ----------------- 🖼️ 圖片壓縮與雙引擎 OCR 工具函式 -----------------
 
 // 🖍️ 過濾出螢光筆劃記區域（非螢光筆背景自動刷白，保留單字筆畫並轉為 File 物件）
+    // 🖍️ 精準過濾螢光筆劃記（自動扣除室內黃光紙張底色，只保留螢光筆覆蓋的單字）
     function extractHighlightedRegions(file) {
         return new Promise((resolve) => {
             const img = new Image();
             const objectUrl = URL.createObjectURL(file);
             img.onload = () => {
                 URL.revokeObjectURL(objectUrl);
+
+                // 先縮放到合理寬度加快逐像素計算（不影響文字清晰度）
+                const maxDim = 1400;
+                let w = img.width;
+                let h = img.height;
+                if (Math.max(w, h) > maxDim) {
+                    const scale = maxDim / Math.max(w, h);
+                    w = Math.round(w * scale);
+                    h = Math.round(h * scale);
+                }
+
                 const canvas = document.createElement('canvas');
                 const ctx = canvas.getContext('2d');
-                canvas.width = img.width;
-                canvas.height = img.height;
-                ctx.drawImage(img, 0, 0);
+                canvas.width = w;
+                canvas.height = h;
+                ctx.drawImage(img, 0, 0, w, h);
 
-                const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                const imgData = ctx.getImageData(0, 0, w, h);
                 const data = imgData.data;
-                const w = canvas.width;
-                const h = canvas.height;
-                const isHighlight = new Uint8Array(w * h);
+                const totalPixels = w * h;
 
-                // 1. 偵測常見螢光筆顏色（高飽和度且明亮）
-                for (let i = 0; i < w * h; i++) {
+                // 1. 計算整張圖每個像素的飽和度 (S) 與亮度 (V)，並找出「紙張背景」的基準飽和度
+                const satArr = new Float32Array(totalPixels);
+                const valArr = new Float32Array(totalPixels);
+                const brightSats = [];
+
+                for (let i = 0; i < totalPixels; i++) {
                     const idx = i * 4;
                     const r = data[idx] / 255;
                     const g = data[idx + 1] / 255;
@@ -1263,21 +1277,48 @@ function speakWord(text) {
 
                     const max = Math.max(r, g, b);
                     const min = Math.min(r, g, b);
-                    const d = max - min;
-                    const s = max === 0 ? 0 : d / max;
-                    const v = max;
+                    const s = max === 0 ? 0 : (max - min) / max;
 
-                    if (s > 0.26 && v > 0.62) {
+                    satArr[i] = s;
+                    valArr[i] = max;
+                    if (max > 0.65) brightSats.push(s);
+                }
+
+                // 取明亮區域的第 40 百分位數作為「白紙在當前燈光下的自然偏色」
+                brightSats.sort((a, b) => a - b);
+                const paperBaseSat = brightSats.length > 0
+                    ? brightSats[Math.floor(brightSats.length * 0.4)]
+                    : 0.1;
+
+                // 動態門檻：必須明顯比紙張底色鮮豔（至少高出 0.24，且絕對飽和度 > 0.36）
+                const satThreshold = Math.max(0.36, paperBaseSat + 0.24);
+
+                const isHighlight = new Uint8Array(totalPixels);
+                let rawHighlightCount = 0;
+                for (let i = 0; i < totalPixels; i++) {
+                    if (satArr[i] > satThreshold && valArr[i] > 0.58) {
                         isHighlight[i] = 1;
+                        rawHighlightCount++;
                     }
                 }
 
-                // 2. 向外擴張半徑（讓蓋在螢光筆上的黑色單字筆畫一併被納入保留區）
-                const radius = Math.max(6, Math.round(Math.min(w, h) * 0.012));
-                const keepMask = new Uint8Array(w * h);
+                // 若偵測面積超過整張圖 45%，代表環境偏色干擾過強，改用更嚴格的高飽和門檻重篩一次
+                if (rawHighlightCount > totalPixels * 0.45) {
+                    isHighlight.fill(0);
+                    const strictThreshold = Math.max(0.50, paperBaseSat + 0.34);
+                    for (let i = 0; i < totalPixels; i++) {
+                        if (satArr[i] > strictThreshold && valArr[i] > 0.60) {
+                            isHighlight[i] = 1;
+                        }
+                    }
+                }
+
+                // 2. 適度向外擴張半徑（縮小擴張範圍，只包住螢光筆上的字，不波及上下行課文）
+                const radius = Math.max(4, Math.round(Math.min(w, h) * 0.006));
+                const keepMask = new Uint8Array(totalPixels);
                 for (let y = 0; y < h; y++) {
                     for (let x = 0; x < w; x++) {
-                        if (isHighlight[y * w + x]) {
+                        if (cleanHighlight[y * w + x]) {
                             const yMin = Math.max(0, y - radius);
                             const yMax = Math.min(h - 1, y + radius);
                             const xMin = Math.max(0, x - radius);
@@ -1291,9 +1332,9 @@ function speakWord(text) {
                     }
                 }
 
-                // 3. 將未畫螢光筆的區域全部刷白，保留區轉為高對比黑白利於 OCR 辨識
+                // 3. 非螢光區全部刷白，保留區轉為高對比黑白
                 let keptPixels = 0;
-                for (let i = 0; i < w * h; i++) {
+                for (let i = 0; i < totalPixels; i++) {
                     const idx = i * 4;
                     if (keepMask[i]) {
                         keptPixels++;
@@ -1305,12 +1346,12 @@ function speakWord(text) {
                     }
                 }
 
-                // 若整張圖幾乎沒偵測到螢光筆，自動退回原圖避免輸出空白
-                if (keptPixels < 50) {
+                if (keptPixels < 40) {
                     resolve(file);
                     return;
                 }
 
+                ctx.putImageData(imgData, 0, 0);
                 canvas.toBlob((blob) => {
                     if (!blob) {
                         resolve(file);
