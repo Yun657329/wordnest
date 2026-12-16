@@ -437,7 +437,6 @@ function getQuizWordsByScope() {
         }
         
         localStorage.setItem('wordnest_current_deck', currentDeckId);
-        if (typeof selectedWordIds !== 'undefined') selectedWordIds.clear();
         if (typeof renderWords === 'function') {
             renderWords();
         }
@@ -1018,6 +1017,28 @@ function onDrop(e, targetId) {
         // 交換陣列中的位置
         const [movedItem] = words.splice(draggedIdx, 1);
         words.splice(targetIdx, 0, movedItem);
+        function onDrop(e, targetId) {
+    e.preventDefault();
+    if (!draggedWordId || draggedWordId === targetId) return;
+
+    const draggedIdx = words.findIndex(w => w.id === draggedWordId);
+    const targetIdx = words.findIndex(w => w.id === targetId);
+
+    if (draggedIdx !== -1 && targetIdx !== -1) {
+        const [movedItem] = words.splice(draggedIdx, 1);
+        words.splice(targetIdx, 0, movedItem);
+
+        // 👇 關鍵修正：立刻把所有單字的 order 更新成最新順序，雲端合併時才不會排回舊位置！
+        const now = Date.now();
+        words.forEach((w, idx) => {
+            w.order = idx;
+            w.updatedAt = now;
+        });
+
+        localStorage.setItem('wordnest_words', JSON.stringify(words));
+        renderWords();
+    }
+}
 
         // 儲存順序並重新繪製畫面
         localStorage.setItem('wordnest_words', JSON.stringify(words));
