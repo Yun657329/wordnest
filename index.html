@@ -1318,7 +1318,7 @@ function speakWord(text) {
                 const keepMask = new Uint8Array(totalPixels);
                 for (let y = 0; y < h; y++) {
                     for (let x = 0; x < w; x++) {
-                        if (cleanHighlight[y * w + x]) {
+                        if (isHighlight[y * w + x]) {
                             const yMin = Math.max(0, y - radius);
                             const yMax = Math.min(h - 1, y + radius);
                             const xMin = Math.max(0, x - radius);
