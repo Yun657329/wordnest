@@ -2446,6 +2446,7 @@ const _origSetItem = localStorage.setItem.bind(localStorage);
 localStorage.setItem = function(key, value) {
     _origSetItem(key, value);
     if (isApplyingRemoteSync) return;
+    window._lastLocalEditTime = Date.now();
 
     if (key === 'wordnest_words' || key === 'wordnest_folders' || key === 'wordnest_decks') {
         pushLocalChangesToCloud();
@@ -2573,6 +2574,7 @@ async function startRealtimeSync(dbUrl, syncCode, isManualConnect = false) {
             cloudSyncRef = firebaseDb.ref(`users/${syncCode}`);
 
             cloudSyncRef.on('value', (snapshot) => {
+                if (Date.now() - (window._lastLocalEditTime || 0) < 2000) return;
                 mergeCloudAndLocalData(snapshot.val() || {});
                 updateSyncBadge('connected', `已同步 (${syncCode})`);
             }, (err) => {
@@ -2699,7 +2701,7 @@ if (!activeUrl || !activeCode || isApplyingRemoteSync) return;
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
 }).catch(err => console.warn('背景同步稍後重試：', err));
-    }, 300);
+    }, 50);
 }
 
 function initCloudSync() {
