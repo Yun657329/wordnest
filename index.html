@@ -1029,7 +1029,7 @@ function onDrop(e, targetId) {
         words.splice(targetIdx, 0, movedItem);
 
         // 👇 關鍵修正：立刻把所有單字的 order 更新成最新順序，雲端合併時才不會排回舊位置！
-        const now = Date.now();
+        const now = Date.now() + 10000;
         words.forEach((w, idx) => {
             w.order = idx;
             w.updatedAt = now;
@@ -2597,14 +2597,14 @@ function mergeItemArrays(localArr, cloudObjOrArr, cloudDeletedMap) {
     cloudArr.forEach(item => {
         if (!item || !item.id) return;
         const sid = String(item.id);
-        if (allDeleted[sid] && allDeleted[sid] >= (item.updatedAt || 0)) return;
+        if (allDeleted[sid]) return; // 👈 只要在已刪除清單內，直接略過！
         mergedMap.set(sid, { ...item, updatedAt: item.updatedAt || 1 });
     });
 
     localArr.forEach(item => {
         if (!item || !item.id) return;
         const sid = String(item.id);
-        if (allDeleted[sid] && allDeleted[sid] >= (item.updatedAt || 0)) return;
+        if (allDeleted[sid]) return; // 👈 只要在已刪除清單內，直接略過！
 
         const existing = mergedMap.get(sid);
         if (!existing || (item.updatedAt || 0) >= (existing.updatedAt || 0)) {
