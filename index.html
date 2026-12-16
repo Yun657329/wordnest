@@ -212,6 +212,20 @@
     <!-- OCR 面板 (預設隱藏) -->
     <div id="ocrArea" style="display: none; background: #fffbeb; padding: 15px; border-radius: 8px; margin-bottom: 20px; border: 1px solid #fef3c7;">
         <h4 style="margin: 0 0 8px 0; color: #92400e;">📷 上傳單字卡/課本照片自動掃描</h4>
+        
+        <!-- 👇 新增：掃描範圍切換 -->
+        <div style="display: flex; gap: 12px; align-items: center; margin: 10px 0; font-size: 0.9rem; flex-wrap: wrap;">
+            <span style="font-weight: 700; color: #334155;">🔍 掃描範圍：</span>
+            <label style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer;">
+                <input type="radio" name="ocrScanMode" value="all" checked />
+                📄 全頁文字（一般拍照）
+            </label>
+            <label style="display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: #b45309; font-weight: 600;">
+                <input type="radio" name="ocrScanMode" value="highlight" />
+                🖍️ 僅抓螢光筆劃記（黃/粉/綠/橘/藍）
+            </label>
+        </div>
+
         <input type="file" id="ocrFileInput" accept="image/*" style="margin-bottom: 10px;" />
         <div id="ocrStatus" style="font-size: 0.9rem; color: #b45309; font-weight: 600;"></div>
     </div>
@@ -1221,6 +1235,98 @@ function speakWord(text) {
     }
     // ----------------- 🖼️ 圖片壓縮與雙引擎 OCR 工具函式 -----------------
 
+// 🖍️ 過濾出螢光筆劃記區域（非螢光筆背景自動刷白，保留單字筆畫並轉為 File 物件）
+    function extractHighlightedRegions(file) {
+        return new Promise((resolve) => {
+            const img = new Image();
+            const objectUrl = URL.createObjectURL(file);
+            img.onload = () => {
+                URL.revokeObjectURL(objectUrl);
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                canvas.width = img.width;
+                canvas.height = img.height;
+                ctx.drawImage(img, 0, 0);
+
+                const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                const data = imgData.data;
+                const w = canvas.width;
+                const h = canvas.height;
+                const isHighlight = new Uint8Array(w * h);
+
+                // 1. 偵測常見螢光筆顏色（高飽和度且明亮）
+                for (let i = 0; i < w * h; i++) {
+                    const idx = i * 4;
+                    const r = data[idx] / 255;
+                    const g = data[idx + 1] / 255;
+                    const b = data[idx + 2] / 255;
+
+                    const max = Math.max(r, g, b);
+                    const min = Math.min(r, g, b);
+                    const d = max - min;
+                    const s = max === 0 ? 0 : d / max;
+                    const v = max;
+
+                    if (s > 0.26 && v > 0.62) {
+                        isHighlight[i] = 1;
+                    }
+                }
+
+                // 2. 向外擴張半徑（讓蓋在螢光筆上的黑色單字筆畫一併被納入保留區）
+                const radius = Math.max(6, Math.round(Math.min(w, h) * 0.012));
+                const keepMask = new Uint8Array(w * h);
+                for (let y = 0; y < h; y++) {
+                    for (let x = 0; x < w; x++) {
+                        if (isHighlight[y * w + x]) {
+                            const yMin = Math.max(0, y - radius);
+                            const yMax = Math.min(h - 1, y + radius);
+                            const xMin = Math.max(0, x - radius);
+                            const xMax = Math.min(w - 1, x + radius);
+                            for (let ny = yMin; ny <= yMax; ny++) {
+                                for (let nx = xMin; nx <= xMax; nx++) {
+                                    keepMask[ny * w + nx] = 1;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. 將未畫螢光筆的區域全部刷白，保留區轉為高對比黑白利於 OCR 辨識
+                let keptPixels = 0;
+                for (let i = 0; i < w * h; i++) {
+                    const idx = i * 4;
+                    if (keepMask[i]) {
+                        keptPixels++;
+                        const gray = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+                        const enhanced = gray < 135 ? 0 : 255;
+                        data[idx] = data[idx + 1] = data[idx + 2] = enhanced;
+                    } else {
+                        data[idx] = data[idx + 1] = data[idx + 2] = 255;
+                    }
+                }
+
+                // 若整張圖幾乎沒偵測到螢光筆，自動退回原圖避免輸出空白
+                if (keptPixels < 50) {
+                    resolve(file);
+                    return;
+                }
+
+                canvas.toBlob((blob) => {
+                    if (!blob) {
+                        resolve(file);
+                        return;
+                    }
+                    resolve(new File([blob], 'highlighted.png', { type: 'image/png' }));
+                }, 'image/png');
+            };
+            img.onerror = () => {
+                URL.revokeObjectURL(objectUrl);
+                resolve(file);
+            };
+            img.src = objectUrl;
+        });
+    }
+
     // 1. 壓縮照片為適合 AI 辨識的 Base64
     function compressImageForAI(file, maxWidth = 1280) {
         return new Promise((resolve, reject) => {
@@ -1427,28 +1533,39 @@ function speakWord(text) {
                 if (!file) return;
 
                 const statusDiv = document.getElementById('ocrStatus');
-                // ✅ 優先呼叫網頁原本的 getApiKey() 函式，確保能抓到已儲存的金鑰
                 const rawKey = (typeof getApiKey === 'function')
                     ? getApiKey()
                     : (localStorage.getItem('groq_api_key') || '');
                 const apiKey = String(rawKey).trim();
 
+                // 👇 新增：判斷目前選的是「全頁文字」還是「僅抓螢光筆」
+                const scanMode = document.querySelector('input[name="ocrScanMode"]:checked')?.value || 'all';
+                let targetFile = file;
+
+                if (scanMode === 'highlight') {
+                    statusDiv.innerText = '🖍️ 正在過濾螢光筆劃記區域...';
+                    targetFile = await extractHighlightedRegions(file);
+                }
+
                 let formattedLines = [];
 
                 try {
                     if (apiKey) {
-                        statusDiv.innerText = '🤖 Groq 視覺 AI 正在判讀單字、詞性與中文解釋...';
+                        statusDiv.innerText = scanMode === 'highlight'
+                            ? '🤖 Groq 視覺 AI 正在判讀「螢光筆劃記」的單字與中文解釋...'
+                            : '🤖 Groq 視覺 AI 正在判讀單字、詞性與中文解釋...';
                         try {
-                            formattedLines = await extractWordsWithGroqVision(file, apiKey);
+                            formattedLines = await extractWordsWithGroqVision(targetFile, apiKey);
                         } catch (aiErr) {
                             console.error('Groq Vision 錯誤：', aiErr);
-                            // 顯示具體 AI 失敗原因，方便排查，同時切換備援引擎
                             statusDiv.innerText = `⚠️ AI 視覺連線異常 (${aiErr.message})，改用本機純英文辨識...`;
-                            formattedLines = await extractWordsWithEnhancedTesseract(file);
+                            formattedLines = await extractWordsWithEnhancedTesseract(targetFile);
                         }
                     } else {
-                        statusDiv.innerText = '⏳ 未偵測到 API Key，使用本機純英文 OCR 辨識中...';
-                        formattedLines = await extractWordsWithEnhancedTesseract(file);
+                        statusDiv.innerText = scanMode === 'highlight'
+                            ? '⏳ 未偵測到 API Key，使用本機 OCR 辨識螢光筆單字中...'
+                            : '⏳ 未偵測到 API Key，使用本機純英文 OCR 辨識中...';
+                        formattedLines = await extractWordsWithEnhancedTesseract(targetFile);
                     }
 
                     if (formattedLines.length > 0) {
