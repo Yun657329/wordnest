@@ -2685,35 +2685,37 @@ if (!activeUrl || !activeCode || isApplyingRemoteSync) return;
     lastSnapshotDecks = JSON.parse(JSON.stringify(decks));
     lastSnapshotWords = JSON.parse(JSON.stringify(words));
 
-    clearTimeout(syncDebounceTimer);
-    syncDebounceTimer = setTimeout(() => {
-        const payload = {
-            folders: Object.fromEntries(folders.map(f => [String(f.id), f])),
-            decks: Object.fromEntries(decks.map(d => [String(d.id), d])),
-            words: Object.fromEntries(words.map(w => [String(w.id), w])),
-            deletedIds: deletedIds,
-            lastSyncedAt: now
-        };
-        const apiKey = getApiKey();
-        if (apiKey && document.getElementById('syncApiKeyCheckbox')?.checked !== false) {
-            payload.groqApiKey = apiKey;
-        }
-        fetch(`${activeUrl}/users/${activeCode}.json`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        })
-        .then(res => {
-            if (!res.ok) {
-                console.error(`❌ 雲端寫入被拒：HTTP ${res.status}`);
-                updateSyncBadge('error');
-            }
-        })
-        .catch(err => {
-            console.error('背景同步失敗：', err);
+    // 取消 500ms 延遲，按下刪除/修改的瞬間立刻上傳到 Firebase，並即時更新頂部狀態燈！
+    const payload = {
+        folders: Object.fromEntries(folders.map(f => [String(f.id), f])),
+        decks: Object.fromEntries(decks.map(d => [String(d.id), d])),
+        words: Object.fromEntries(words.map(w => [String(w.id), w])),
+        deletedIds: deletedIds,
+        lastSyncedAt: now
+    };
+    const apiKey = getApiKey();
+    if (apiKey && document.getElementById('syncApiKeyCheckbox')?.checked !== false) {
+        payload.groqApiKey = apiKey;
+    }
+
+    updateSyncBadge('syncing', '正在儲存至雲端...');
+    fetch(`${activeUrl}/users/${activeCode}.json`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    })
+    .then(res => {
+        if (res.ok) {
+            updateSyncBadge('connected', `已同步 (${activeCode})`);
+        } else {
+            console.error(`❌ 雲端寫入被拒：HTTP ${res.status}`);
             updateSyncBadge('error');
-        });
-        }, 500);
+        }
+    })
+    .catch(err => {
+        console.error('背景同步失敗：', err);
+        updateSyncBadge('error');
+    });
 }
 
 
