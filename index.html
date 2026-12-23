@@ -959,8 +959,13 @@ function moveWord(wordId) {
                 ? `<input type="checkbox" ${isChecked ? 'checked' : ''} onclick="event.stopPropagation(); toggleSelectWord(${item.id})" style="width: 20px; height: 20px; accent-color: #2563eb; cursor: pointer; flex-shrink: 0;" />`
                 : `<span style="color: #94a3b8; font-size: 1.2rem; cursor: grab; user-select: none;" title="按住拖曳排序">☰</span>`;
 
-            // 管理模式下隱藏右側單顆編輯/刪除按鈕，讓手機畫面更乾淨好按
-            const rightActionsHTML = isManageMode ? '' : `
+            // 管理模式下顯示上下調整順序按鈕，平時顯示移動/編輯/刪除按鈕
+            const rightActionsHTML = isManageMode ? `
+                <div style="display: flex; gap: 6px; flex-shrink: 0;" onclick="event.stopPropagation()">
+                    <button type="button" onclick="moveWordOrder('${item.id}', -1)" title="往上移一格" style="background: #f1f5f9; color: #1e293b; border: 1px solid #cbd5e1; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 0.9rem; font-weight: 700;">⬆️</button>
+                    <button type="button" onclick="moveWordOrder('${item.id}', 1)" title="往下移一格" style="background: #f1f5f9; color: #1e293b; border: 1px solid #cbd5e1; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 0.9rem; font-weight: 700;">⬇️</button>
+                </div>
+            ` : `
                 <div style="display: flex; gap: 6px; flex-shrink: 0;">
                     <button onclick="moveWord(${item.id})" style="background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; font-weight: 600;">🚚 移動</button>
                     <button onclick="editWord(${item.id})" style="background: #e0e7ff; color: #3730a3; border: none; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 0.85rem; font-weight: 600;">✏️ 編輯</button>
@@ -1036,6 +1041,32 @@ function onDrop(e, targetId) {
 function onDragEnd(e) {
     e.currentTarget.style.opacity = '1'; // 拖曳結束恢復透明度
     draggedWordId = null;
+}
+
+// ⬆️⬇️ 手機／電腦通用：直接點按鈕調整單字卡順序
+function moveWordOrder(id, direction) {
+    const targetId = String(id);
+    const deckWords = words.filter(w => (w.deckId || 'd_default') === currentDeckId);
+    const localIdx = deckWords.findIndex(w => String(w.id) === targetId);
+    if (localIdx === -1) return;
+
+    const targetLocalIdx = localIdx + direction;
+    if (targetLocalIdx < 0 || targetLocalIdx >= deckWords.length) return;
+
+    const targetWordId = String(deckWords[targetLocalIdx].id);
+    const globalIdxA = words.findIndex(w => String(w.id) === targetId);
+    const globalIdxB = words.findIndex(w => String(w.id) === targetWordId);
+
+    if (globalIdxA !== -1 && globalIdxB !== -1) {
+        [words[globalIdxA], words[globalIdxB]] = [words[globalIdxB], words[globalIdxA]];
+        const now = Date.now() + 10000;
+        words.forEach((w, idx) => {
+            w.order = idx;
+            w.updatedAt = now;
+        });
+        localStorage.setItem('wordnest_words', JSON.stringify(words));
+        renderWords();
+    }
 }
 
 // ----------------- 語音朗讀功能 -----------------
@@ -2545,9 +2576,7 @@ async function startRealtimeSync(dbUrl, syncCode, isManualConnect = false) {
         mergeCloudAndLocalData(initialData);
         updateSyncBadge('connected', `已同步 (${syncCode})`);
 
-        if (isManualConnect) {
-            closeSyncModal();
-        }
+        
 
         // 2. 再於背景掛載 Firebase SDK 即時監聽（若 iOS 限制背景長連線，靜默降級而不影響已完成的同步）
         if (typeof firebase !== 'undefined') {
