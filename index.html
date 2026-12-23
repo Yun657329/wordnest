@@ -901,9 +901,11 @@ function moveWord(wordId) {
 
         confirmBtn.onclick = () => {
             const targetDeckId = select.value;
+            const now = Date.now() + 10000;
             words.forEach(w => {
-                if (selectedWordIds.has(w.id)) {
+                if (selectedWordIds.has(String(w.id))) {
                     w.deckId = targetDeckId;
+                    w.updatedAt = now;
                 }
             });
 
@@ -1010,40 +1012,22 @@ function onDragOver(e) {
 
 function onDrop(e, targetId) {
     e.preventDefault();
-    if (!draggedWordId || draggedWordId === targetId) return;
+    if (!draggedWordId || String(draggedWordId) === String(targetId)) return;
 
-    // 找到拖曳項目與目標項目的索引
-    const draggedIdx = words.findIndex(w => w.id === draggedWordId);
-    const targetIdx = words.findIndex(w => w.id === targetId);
-
-    if (draggedIdx !== -1 && targetIdx !== -1) {
-        // 交換陣列中的位置
-        const [movedItem] = words.splice(draggedIdx, 1);
-        words.splice(targetIdx, 0, movedItem);
-        function onDrop(e, targetId) {
-    e.preventDefault();
-    if (!draggedWordId || draggedWordId === targetId) return;
-
-    const draggedIdx = words.findIndex(w => w.id === draggedWordId);
-    const targetIdx = words.findIndex(w => w.id === targetId);
+    const draggedIdx = words.findIndex(w => String(w.id) === String(draggedWordId));
+    const targetIdx = words.findIndex(w => String(w.id) === String(targetId));
 
     if (draggedIdx !== -1 && targetIdx !== -1) {
         const [movedItem] = words.splice(draggedIdx, 1);
         words.splice(targetIdx, 0, movedItem);
 
-        // 👇 關鍵修正：立刻把所有單字的 order 更新成最新順序，雲端合併時才不會排回舊位置！
+        // 立刻更新所有單字的 order 與時間戳，雲端同步才不會排回舊位置
         const now = Date.now() + 10000;
         words.forEach((w, idx) => {
             w.order = idx;
             w.updatedAt = now;
         });
 
-        localStorage.setItem('wordnest_words', JSON.stringify(words));
-        renderWords();
-    }
-}
-
-        // 儲存順序並重新繪製畫面
         localStorage.setItem('wordnest_words', JSON.stringify(words));
         renderWords();
     }
@@ -2440,25 +2424,26 @@ let firebaseDb = null;
 let cloudSyncRef = null;
 let isApplyingRemoteSync = false;
 let deletedIds = JSON.parse(localStorage.getItem('wordnest_deleted_ids') || '{}');
+window._lastLocalEditTime = 0;
 
-// 攔截本機資料儲存：每次更新資料夾/教材/單字時，自動加上時間戳記並推播到雲端
+// 攔截本機資料儲存：每次更新資料夾/教材/單字時，立刻鎖定本機優先權並推播到雲端
 const _origSetItem = localStorage.setItem.bind(localStorage);
 localStorage.setItem = function(key, value) {
     _origSetItem(key, value);
     if (isApplyingRemoteSync) return;
-    window._lastLocalEditTime = Date.now();
 
     if (key === 'wordnest_words' || key === 'wordnest_folders' || key === 'wordnest_decks') {
+        window._lastLocalEditTime = Date.now();
         pushLocalChangesToCloud();
     } else if (key === 'wordnest_groq_key' && document.getElementById('syncApiKeyCheckbox')?.checked) {
         pushLocalChangesToCloud();
     }
 };
 
-// 紀錄被刪除的項目 ID（避免離線刪除後，連線又被另一台裝置補回來）
+// 紀錄被刪除的項目 ID（加上 +30 秒時間戳緩衝，確保刪除擁有最高優先權）
 function recordDeletedIds(prevList, nextList) {
     const nextIdSet = new Set(nextList.map(item => String(item.id)));
-    const now = Date.now();
+    const now = Date.now() + 30000;
     let changed = false;
     prevList.forEach(item => {
         const sid = String(item.id);
@@ -2574,7 +2559,7 @@ async function startRealtimeSync(dbUrl, syncCode, isManualConnect = false) {
             cloudSyncRef = firebaseDb.ref(`users/${syncCode}`);
 
             cloudSyncRef.on('value', (snapshot) => {
-                if (Date.now() - (window._lastLocalEditTime || 0) < 2000) return;
+                if (Date.now() - (window._lastLocalEditTime || 0) < 3000) return;
                 mergeCloudAndLocalData(snapshot.val() || {});
                 updateSyncBadge('connected', `已同步 (${syncCode})`);
             }, (err) => {
